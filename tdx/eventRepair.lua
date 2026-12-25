@@ -46,7 +46,7 @@ print("[AutoRepair] Wave 1 or later detected")
 local PRIORITY = "Prompt_ShieldTower1" -- change to Prompt_ShieldTower2 if wanted
 local WALK_SPEED = 27.002
 local REPAIR_SPEED = 16.738
-local STUCK_TIME = 5
+local STUCK_TIME = 3
 local STALL_TIME = 2 -- seconds without HP going up before pressing again
 local HQ_URGENT = 0.80 -- HQ at or below this interrupts a tower repair
 local targets = { "Prompt_ShieldTower1", "Prompt_ShieldTower2", "Prompt_HQ" }
