@@ -1,5 +1,5 @@
 getgenv().AutoRepair = false
-task.wait(4) -- lets an older copy stop
+task.wait() -- lets an older copy stop
 
 local PathfindingService = game:GetService("PathfindingService")
 local player = game:GetService("Players").LocalPlayer
