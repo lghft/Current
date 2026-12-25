@@ -254,6 +254,7 @@ end
 local function repair(target)
     local prompt = target.prompt
     local held, lastHP, lastGain = false, nil, os.clock()
+    local fell, retries = false, 0
 
     local connections = {
         prompt.PromptButtonHoldBegan:Connect(function() held = true end),
@@ -276,18 +277,38 @@ local function repair(target)
         updatePrompt(prompt, cur, max)
         if cur >= max then break end
 
-        -- compare with the previous reading, so damage doesn't hide later gains
-        if lastHP and cur > lastHP then lastGain = os.clock() end
+        -- compare with the previous reading
+        if lastHP then
+            if cur > lastHP then
+                lastGain, fell, retries = os.clock(), false, 0
+            elseif cur < lastHP then
+                fell = true
+            end
+        end
         lastHP = cur
 
+        -- restart sooner if HP is dropping, later if it's just sitting still
         local limit = math.max(STALL_TIME, prompt.HoldDuration + 1)
-        local stalled = os.clock() - lastGain > limit
-        if not held or stalled then
-            print("[AutoRepair] " .. (held and "HP not rising" or "Not holding") .. ", pressing again")
+        if fell then limit = math.max(1.5, prompt.HoldDuration + 0.5) end
+
+        if not held or os.clock() - lastGain > limit then
+            local hum, root = getChar()
+            print(string.format("[AutoRepair] %s: %s, pressing again (hold %.1fs, distance %.1f/%.1f)",
+                target.name, held and "HP not rising" or "not holding", prompt.HoldDuration,
+                (root.Position - getPos(prompt)).Magnitude, prompt.MaxActivationDistance))
+
             prompt:InputHoldEnd()
-            task.wait(0.3) -- give the game time to register the release
+            retries += 1
+            if retries >= 3 then -- restarting isn't working, so move closer first
+                hum.WalkSpeed = REPAIR_SPEED
+                hum:MoveTo(getPos(prompt))
+                task.wait(0.4)
+                hum:MoveTo(root.Position)
+                retries = 0
+            end
+            task.wait(0.3)
             prompt:InputHoldBegin()
-            lastGain = os.clock()
+            lastGain, fell = os.clock(), false
         end
         task.wait(0.2)
     end
