@@ -12,7 +12,7 @@ local function running()
     return getgenv().AutoRepair and getgenv().RepairID == myID
 end
 
-local THRESHOLD = 0.74
+local THRESHOLD = 0.76
 local WALK_SPEED = 27.002
 local REPAIR_SPEED = 16.738
 local folder = workspace.Game.Map.ProximityPrompts
