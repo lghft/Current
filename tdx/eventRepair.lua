@@ -49,6 +49,8 @@ local REPAIR_SPEED = 16.738
 local STUCK_TIME = 3
 local STALL_TIME = 2 -- seconds without HP going up before pressing again
 local HQ_URGENT = 0.80 -- HQ at or below this interrupts a tower repair
+local BACKOFF_AT = 0.80 -- back away and retry if HP falls to this
+local BACKOFF_STUDS = 20
 local targets = { "Prompt_ShieldTower1", "Prompt_ShieldTower2", "Prompt_HQ" }
 local titles = { Prompt_ShieldTower1 = "Tower 1", Prompt_ShieldTower2 = "Tower 2", Prompt_HQ = "HQ" }
 local folder = workspace:WaitForChild("Game"):WaitForChild("Map"):WaitForChild("ProximityPrompts")
@@ -251,10 +253,31 @@ local function walkTo(target)
     return not cancelled() and inRange(prompt)
 end
 
+local function walkAway(prompt)
+    local hum, root = getChar()
+    local pos = getPos(prompt)
+    if not hum or not pos then return end
+
+    local away = (root.Position - pos) * Vector3.new(1, 0, 1)
+    if away.Magnitude < 1 then away = -root.CFrame.LookVector * Vector3.new(1, 0, 1) end
+    local goal = pos + away.Unit * BACKOFF_STUDS
+
+    local oldSpeed, start = hum.WalkSpeed, os.clock()
+    while running() and getChar() == hum and os.clock() - start < 3
+        and flatDistance(root.Position, pos) < BACKOFF_STUDS - 1 do
+        hum.WalkSpeed = WALK_SPEED
+        hum:MoveTo(goal)
+        task.wait()
+    end
+    hum:MoveTo(root.Position)
+    hum.WalkSpeed = oldSpeed
+end
+
 local function repair(target)
     local prompt = target.prompt
     local held, lastHP, lastGain = false, nil, os.clock()
     local fell, retries = false, 0
+    local backOff = false
 
     local connections = {
         prompt.PromptButtonHoldBegan:Connect(function() held = true end),
@@ -276,6 +299,13 @@ local function repair(target)
         if not cur or cur <= 0 or hqUrgent(target) then break end
         updatePrompt(prompt, cur, max)
         if cur >= max then break end
+
+        -- back off if HP just fell to the threshold, or is under it and won't go up
+        local crossed = lastHP and lastHP / max > BACKOFF_AT and cur / max <= BACKOFF_AT
+        if crossed or (cur / max <= BACKOFF_AT and retries >= 2) then
+            backOff = true
+            break
+        end
 
         -- compare with the previous reading
         if lastHP then
@@ -316,6 +346,11 @@ local function repair(target)
     prompt:InputHoldEnd()
     for _, connection in ipairs(connections) do connection:Disconnect() end
     RunService:UnbindFromRenderStep("AutoRepairLook")
+
+    if backOff then
+        print("[AutoRepair] " .. target.name .. " not repairing, backing off to retry")
+        walkAway(prompt) -- the main loop walks back and holds again
+    end
 end
 
 local function findDamaged()
