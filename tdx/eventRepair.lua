@@ -1,3 +1,6 @@
+getgenv().AutoRepair = false
+task.wait(4) -- lets an older copy stop
+
 local PathfindingService = game:GetService("PathfindingService")
 local player = game:GetService("Players").LocalPlayer
 
@@ -143,11 +146,15 @@ local function findDamaged()
         if prompt then
             local target = { name = name, prompt = prompt }
             local cur, max = getHP(target)
-            if cur and cur > 0 and cur / max <= worstRatio then
-                worst, worstRatio = target, cur / max
+            if cur and cur > 0 and cur / max <= THRESHOLD then
+                print(string.format("[AutoRepair] %s detected: %d/%d HP (%.1f%%)", name, cur, max, cur / max * 100))
+                if cur / max <= worstRatio then
+                    worst, worstRatio = target, cur / max
+                end
             end
         end
     end
+    if worst then print("[AutoRepair] Repairing " .. worst.name) end
     return worst
 end
 
