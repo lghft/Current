@@ -17,6 +17,7 @@ local PRIORITY = "Prompt_ShieldTower1" -- change to Prompt_ShieldTower2 if wante
 local WALK_SPEED = 27.002
 local REPAIR_SPEED = 16.738
 local STUCK_TIME = 5
+local STALL_TIME = 4 -- seconds without HP going up before pressing again
 local targets = { "Prompt_ShieldTower1", "Prompt_ShieldTower2", "Prompt_HQ" }
 local titles = { Prompt_ShieldTower1 = "Tower 1", Prompt_ShieldTower2 = "Tower 2", Prompt_HQ = "HQ" }
 local folder = workspace:WaitForChild("Game"):WaitForChild("Map"):WaitForChild("ProximityPrompts")
@@ -212,10 +213,13 @@ end
 
 local function repair(target)
     local prompt = target.prompt
-    local holding, lastHP, lastGain = false, 0, os.clock()
+    local held, lastHP, lastGain = false, nil, os.clock()
 
-    local ended = prompt.PromptButtonHoldEnded:Connect(function() holding = false end)
-    local hidden = prompt.PromptHidden:Connect(function() holding = false end)
+    local connections = {
+        prompt.PromptButtonHoldBegan:Connect(function() held = true end),
+        prompt.PromptButtonHoldEnded:Connect(function() held = false end),
+        prompt.PromptHidden:Connect(function() held = false end),
+    }
 
     -- keep the camera on the prompt so it stays on screen
     RunService:BindToRenderStep("AutoRepairLook", Enum.RenderPriority.Camera.Value + 1, function()
@@ -232,30 +236,33 @@ local function repair(target)
         updatePrompt(prompt, cur, max)
         if cur >= max then break end
 
-        if cur > lastHP then lastHP, lastGain = cur, os.clock() end
+        -- compare with the previous reading, so damage doesn't hide later gains
+        if lastHP and cur > lastHP then lastGain = os.clock() end
+        lastHP = cur
 
-        if holding and os.clock() - lastGain > prompt.HoldDuration + 2 then
+        local limit = math.max(STALL_TIME, prompt.HoldDuration * 2 + 1)
+        local stalled = os.clock() - lastGain > limit
+        if not held or stalled then
+            print("[AutoRepair] " .. (held and "HP not rising" or "Not holding") .. ", pressing again")
             prompt:InputHoldEnd()
-            holding = false
-            task.wait(0.2)
-        end
-        if not holding then
-            holding, lastGain = true, os.clock()
+            task.wait(0.1)
             prompt:InputHoldBegin()
+            lastGain = os.clock()
         end
         task.wait(0.2)
     end
 
     prompt:InputHoldEnd()
-    ended:Disconnect()
-    hidden:Disconnect()
+    for _, connection in ipairs(connections) do connection:Disconnect() end
     RunService:UnbindFromRenderStep("AutoRepairLook")
 end
 
 local function findDamaged()
     local worst, worstRatio, priority = nil, math.huge, nil
     for _, name in ipairs(targets) do
-        local prompt = getPrompt(name)
+        -- skip whichever tower isn't the priority one; HQ is never skipped
+        local ignored = name ~= PRIORITY and name ~= "Prompt_HQ"
+        local prompt = not ignored and getPrompt(name)
         if prompt then
             local target = { name = name, prompt = prompt }
             local cur, max = getHP(target)
