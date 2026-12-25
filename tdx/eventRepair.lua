@@ -13,6 +13,27 @@ local function running()
     return getgenv().AutoRepair and getgenv().RepairID == myID
 end
 
+local function extractWaveNumber(waveString)
+    return tonumber(waveString:match("%d+"))
+end
+
+-- returns nil until the game bar has loaded
+local function getWave()
+    local playerGui = player:FindFirstChild("PlayerGui")
+    local interface = playerGui and playerGui:FindFirstChild("Interface")
+    local bar = interface and interface:FindFirstChild("GameInfoBar")
+    local wave = bar and bar:FindFirstChild("Wave")
+    local waveText = wave and wave:FindFirstChild("WaveText")
+    return waveText and extractWaveNumber(waveText.Text)
+end
+
+print("[AutoRepair] Waiting for wave 1...")
+while getWave() ~= 1 do
+    if not running() then return end
+    task.wait(0.5)
+end
+print("[AutoRepair] Wave 1 detected")
+
 local PRIORITY = "Prompt_ShieldTower1" -- change to Prompt_ShieldTower2 if wanted
 local WALK_SPEED = 27.002
 local REPAIR_SPEED = 16.738
