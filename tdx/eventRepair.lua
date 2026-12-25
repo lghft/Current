@@ -1,7 +1,8 @@
 getgenv().AutoRepair = false
-task.wait() -- lets an older copy stop
+task.wait(4) -- lets an older copy stop
 
 local PathfindingService = game:GetService("PathfindingService")
+local RunService = game:GetService("RunService")
 local player = game:GetService("Players").LocalPlayer
 
 getgenv().AutoRepair = true
@@ -12,11 +13,15 @@ local function running()
     return getgenv().AutoRepair and getgenv().RepairID == myID
 end
 
-local THRESHOLD = 0.76
+local PRIORITY = "Prompt_ShieldTower1" -- change to Prompt_ShieldTower2 if wanted
 local WALK_SPEED = 27.002
 local REPAIR_SPEED = 16.738
-local folder = workspace.Game.Map.ProximityPrompts
+local STUCK_TIME = 5
 local targets = { "Prompt_ShieldTower1", "Prompt_ShieldTower2", "Prompt_HQ" }
+local titles = { Prompt_ShieldTower1 = "Tower 1", Prompt_ShieldTower2 = "Tower 2", Prompt_HQ = "HQ" }
+local folder = workspace:WaitForChild("Game"):WaitForChild("Map"):WaitForChild("ProximityPrompts")
+local reported = {}
+local disabledByUs = {}
 
 local function getPos(obj)
     if not obj then return nil end
@@ -26,7 +31,31 @@ local function getPos(obj)
     return getPos(obj.Parent)
 end
 
+local function getPrompt(name)
+    local part = folder:FindFirstChild(name)
+    return part and part:FindFirstChildWhichIsA("ProximityPrompt", true)
+end
+
+local function allLoaded()
+    for _, name in ipairs(targets) do
+        if not getPrompt(name) then return false end
+    end
+    local bars = 0
+    for _, child in ipairs(workspace.Terrain:GetChildren()) do
+        if child:FindFirstChild("HealthBillboard") then bars += 1 end
+    end
+    return bars >= 3
+end
+
+print("[AutoRepair] Waiting for prompts and health bars...")
+while not allLoaded() do
+    if not running() then return end
+    task.wait(1)
+end
+print("[AutoRepair] Loaded, starting")
+
 local function findBillboard(pos)
+    if not pos then return nil end
     local best, bestDist = nil, math.huge
     for _, child in ipairs(workspace.Terrain:GetChildren()) do
         local bb = child:FindFirstChild("HealthBillboard")
@@ -41,13 +70,29 @@ local function findBillboard(pos)
     return best
 end
 
+local function isDestroyed(prompt)
+    local bb = findBillboard(getPos(prompt))
+    return bb ~= nil and not bb.Enabled
+end
+
 local function getHP(target)
     local bb = findBillboard(getPos(target.prompt))
-    if not bb then return nil end
+    if not bb or not bb.Enabled then return nil end
     local text = bb.FriendlyBar.HPFrame.HPText.Text:gsub(",", "")
     local cur, max = text:match("([%d%.]+)%s*/%s*([%d%.]+)")
     cur, max = tonumber(cur), tonumber(max)
     if cur and max and max > 0 then return cur, max end
+end
+
+-- hide the prompt at full HP, bring it back when damaged
+local function updatePrompt(prompt, cur, max)
+    if cur >= max and prompt.Enabled then
+        prompt.Enabled = false
+        disabledByUs[prompt] = true
+    elseif cur < max and disabledByUs[prompt] then
+        prompt.Enabled = true
+        disabledByUs[prompt] = nil
+    end
 end
 
 local function setMove(on)
@@ -69,94 +114,218 @@ end
 
 local function inRange(prompt)
     local _, root = getChar()
-    return root and (root.Position - getPos(prompt)).Magnitude <= prompt.MaxActivationDistance - 1
+    local pos = getPos(prompt)
+    return root and pos and (root.Position - pos).Magnitude <= prompt.MaxActivationDistance - 1
 end
 
 local function flatDistance(a, b)
     return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude
 end
 
-local function walkTo(prompt)
+local function teleportAlongPath(points, startIndex)
+    local hum, root = getChar()
+    if not hum then return end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { player.Character }
+    params.RespectCanCollide = true
+
+    local height = Vector3.new(0, math.max(hum.HipHeight + root.Size.Y / 2, 3), 0)
+    local origin = root.Position
+
+    -- the last point is the prompt itself, so it isn't teleported to
+    for i = startIndex, #points - 1 do
+        if not running() or not root.Parent then return end
+
+        local pos = points[i].Position + height
+        root.CFrame = root.CFrame - root.Position + pos
+        task.wait(0.15)
+
+        local nextPos = points[i + 1].Position + height
+        if flatDistance(origin, pos) >= 8 and not workspace:Raycast(pos, nextPos - pos, params) then
+            return
+        end
+    end
+end
+
+local function walkTo(target)
+    local prompt = target.prompt
     local hum, root = getChar()
     if not hum then return false end
 
-    local path = PathfindingService:CreatePath({ AgentCanJump = true })
-    local ok = pcall(function() path:ComputeAsync(root.Position, getPos(prompt)) end)
-
-    local points = {}
-    if ok and path.Status == Enum.PathStatus.Success then
-        points = path:GetWaypoints()
-    end
-    table.insert(points, { Position = getPos(prompt) }) -- final approach
-
     local oldSpeed = hum.WalkSpeed
-    local stuck = false
+    local stuckAt = nil
 
-    for _, point in ipairs(points) do
-        if inRange(prompt) or not running() then break end
-        if point.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
-        hum:MoveTo(point.Position)
-
-        local start = os.clock()
-        while flatDistance(root.Position, point.Position) > 3 do
-            if not running() then stuck = true break end
-            if os.clock() - start > 3 then stuck = true break end
-            hum.WalkSpeed = WALK_SPEED -- reapply in case the game resets it
-            task.wait()
-        end
-        if stuck then break end
+    local function cancelled()
+        return not running() or not getHP(target) or getChar() ~= hum
     end
 
+    while not cancelled() and not inRange(prompt) do
+        local path = PathfindingService:CreatePath({ AgentCanJump = true })
+        local ok = pcall(function() path:ComputeAsync(root.Position, getPos(prompt)) end)
+
+        local points = {}
+        if ok and path.Status == Enum.PathStatus.Success then
+            points = path:GetWaypoints()
+        end
+        table.insert(points, { Position = getPos(prompt) })
+
+        local stuckIndex = nil
+        for i, point in ipairs(points) do
+            if cancelled() or inRange(prompt) then break end
+            if point.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+
+            local lastPos, lastMove = root.Position, os.clock()
+            while flatDistance(root.Position, point.Position) > 3 do
+                if cancelled() or inRange(prompt) then break end
+                if flatDistance(root.Position, lastPos) > 2 then
+                    lastPos, lastMove = root.Position, os.clock()
+                elseif os.clock() - lastMove > STUCK_TIME then
+                    stuckIndex = i
+                    break
+                end
+                hum.WalkSpeed = WALK_SPEED
+                hum:MoveTo(point.Position)
+                task.wait()
+            end
+            if stuckIndex then break end
+        end
+
+        if not stuckIndex then break end
+
+        if stuckAt and flatDistance(root.Position, stuckAt) < 6 then
+            print("[AutoRepair] Still stuck, teleporting along the path")
+            teleportAlongPath(points, stuckIndex)
+            stuckAt = nil
+        else
+            print("[AutoRepair] Stuck, finding a new path")
+            stuckAt = root.Position
+            hum.Jump = true
+        end
+    end
+
+    hum:MoveTo(root.Position)
     hum.WalkSpeed = oldSpeed
-    return not stuck and inRange(prompt)
+    return not cancelled() and inRange(prompt)
 end
 
 local function repair(target)
     local prompt = target.prompt
     local holding, lastHP, lastGain = false, 0, os.clock()
 
+    local ended = prompt.PromptButtonHoldEnded:Connect(function() holding = false end)
+    local hidden = prompt.PromptHidden:Connect(function() holding = false end)
+
+    -- keep the camera on the prompt so it stays on screen
+    RunService:BindToRenderStep("AutoRepairLook", Enum.RenderPriority.Camera.Value + 1, function()
+        local camera, pos = workspace.CurrentCamera, getPos(prompt)
+        if camera and pos then
+            camera.CFrame = CFrame.lookAt(camera.CFrame.Position, pos)
+        end
+    end)
+
     while running() and getChar() and inRange(prompt) do
         getChar().WalkSpeed = REPAIR_SPEED
         local cur, max = getHP(target)
-        if not cur or cur <= 0 or cur >= max then break end
+        if not cur or cur <= 0 then break end
+        updatePrompt(prompt, cur, max)
+        if cur >= max then break end
 
         if cur > lastHP then lastHP, lastGain = cur, os.clock() end
 
-        -- press again if HP hasn't risen for a while
         if holding and os.clock() - lastGain > prompt.HoldDuration + 2 then
             prompt:InputHoldEnd()
             holding = false
             task.wait(0.2)
         end
         if not holding then
-            prompt:InputHoldBegin()
             holding, lastGain = true, os.clock()
+            prompt:InputHoldBegin()
         end
         task.wait(0.2)
     end
 
-    if holding then prompt:InputHoldEnd() end
+    prompt:InputHoldEnd()
+    ended:Disconnect()
+    hidden:Disconnect()
+    RunService:UnbindFromRenderStep("AutoRepairLook")
 end
 
 local function findDamaged()
-    local worst, worstRatio = nil, THRESHOLD
+    local worst, worstRatio, priority = nil, math.huge, nil
     for _, name in ipairs(targets) do
-        local part = folder:FindFirstChild(name)
-        local prompt = part and part:FindFirstChildWhichIsA("ProximityPrompt", true)
+        local prompt = getPrompt(name)
         if prompt then
             local target = { name = name, prompt = prompt }
             local cur, max = getHP(target)
-            if cur and cur > 0 and cur / max <= THRESHOLD then
-                print(string.format("[AutoRepair] %s detected: %d/%d HP (%.1f%%)", name, cur, max, cur / max * 100))
-                if cur / max <= worstRatio then
+            if cur and cur > 0 and cur < max then
+                updatePrompt(prompt, cur, max)
+                if not reported[name] then
+                    print(string.format("[AutoRepair] %s detected: %d/%d HP (%.1f%%)", name, cur, max, cur / max * 100))
+                    reported[name] = true
+                end
+                if name == PRIORITY then priority = target end
+                if cur / max < worstRatio then
                     worst, worstRatio = target, cur / max
                 end
+            elseif cur and cur >= max then
+                reported[name] = nil
             end
         end
     end
-    if worst then print("[AutoRepair] Repairing " .. worst.name) end
-    return worst
+    return priority or worst
 end
+
+-- HP labels
+local guiParent = gethui and gethui() or game:GetService("CoreGui")
+local old = guiParent:FindFirstChild("AutoRepairHP")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "AutoRepairHP"
+gui.ResetOnSpawn = false
+gui.Parent = guiParent
+
+local labels = {}
+for i, name in ipairs(targets) do
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.fromOffset(280, 26)
+    label.Position = UDim2.new(0, 10, 0.4, (i - 1) * 30)
+    label.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    label.BackgroundTransparency = 0.2
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 14
+    label.Parent = gui
+    labels[name] = label
+end
+
+task.spawn(function()
+    while running() do
+        for _, name in ipairs(targets) do
+            local prompt = getPrompt(name)
+            local ok, cur, max = false, nil, nil
+            if prompt then
+                ok, cur, max = pcall(getHP, { prompt = prompt })
+            end
+
+            local label = labels[name]
+            label.Visible = not (prompt and isDestroyed(prompt))
+            if ok and cur then
+                updatePrompt(prompt, cur, max)
+                label.Text = string.format("%s: %d/%d (%.0f%%)", titles[name], cur, max, cur / max * 100)
+                label.TextColor3 = cur < max and Color3.fromRGB(255, 90, 90) or Color3.fromRGB(100, 255, 130)
+            else
+                label.Text = titles[name] .. ": not found"
+                label.TextColor3 = Color3.fromRGB(170, 170, 170)
+            end
+        end
+        task.wait(0.5)
+    end
+
+    for prompt in pairs(disabledByUs) do prompt.Enabled = true end
+    gui:Destroy()
+end)
 
 setMove(true)
 
@@ -166,7 +335,8 @@ task.spawn(function()
         if repairing then
             local cur, max = getHP(repairing)
             if not cur or cur <= 0 or cur >= max then
-                repairing = findDamaged() -- check for another one first
+                reported[repairing.name] = nil
+                repairing = findDamaged()
                 if not repairing then setMove(true) end
             end
         else
@@ -175,7 +345,7 @@ task.spawn(function()
 
         if repairing and getChar() then
             setMove(false)
-            if walkTo(repairing.prompt) then repair(repairing) end
+            if walkTo(repairing) then repair(repairing) end
         end
         task.wait(0.5)
     end
