@@ -47,7 +47,8 @@ local PRIORITY = "Prompt_ShieldTower1" -- change to Prompt_ShieldTower2 if wante
 local WALK_SPEED = 27.002
 local REPAIR_SPEED = 16.738
 local STUCK_TIME = 5
-local STALL_TIME = 4 -- seconds without HP going up before pressing again
+local STALL_TIME = 2 -- seconds without HP going up before pressing again
+local HQ_URGENT = 0.80 -- HQ at or below this interrupts a tower repair
 local targets = { "Prompt_ShieldTower1", "Prompt_ShieldTower2", "Prompt_HQ" }
 local titles = { Prompt_ShieldTower1 = "Tower 1", Prompt_ShieldTower2 = "Tower 2", Prompt_HQ = "HQ" }
 local folder = workspace:WaitForChild("Game"):WaitForChild("Map"):WaitForChild("ProximityPrompts")
@@ -180,6 +181,15 @@ local function teleportAlongPath(points, startIndex)
     end
 end
 
+-- true when we're on a tower and the HQ needs help more
+local function hqUrgent(target)
+    if target.name == "Prompt_HQ" then return false end
+    local prompt = getPrompt("Prompt_HQ")
+    if not prompt then return false end
+    local cur, max = getHP({ prompt = prompt })
+    return cur ~= nil and cur > 0 and cur / max <= HQ_URGENT
+end
+
 local function walkTo(target)
     local prompt = target.prompt
     local hum, root = getChar()
@@ -189,7 +199,7 @@ local function walkTo(target)
     local stuckAt = nil
 
     local function cancelled()
-        return not running() or not getHP(target) or getChar() ~= hum
+        return not running() or not getHP(target) or getChar() ~= hum or hqUrgent(target)
     end
 
     while not cancelled() and not inRange(prompt) do
@@ -262,7 +272,7 @@ local function repair(target)
     while running() and getChar() and inRange(prompt) do
         getChar().WalkSpeed = REPAIR_SPEED
         local cur, max = getHP(target)
-        if not cur or cur <= 0 then break end
+        if not cur or cur <= 0 or hqUrgent(target) then break end
         updatePrompt(prompt, cur, max)
         if cur >= max then break end
 
@@ -270,12 +280,12 @@ local function repair(target)
         if lastHP and cur > lastHP then lastGain = os.clock() end
         lastHP = cur
 
-        local limit = math.max(STALL_TIME, prompt.HoldDuration * 2 + 1)
+        local limit = math.max(STALL_TIME, prompt.HoldDuration + 1)
         local stalled = os.clock() - lastGain > limit
         if not held or stalled then
             print("[AutoRepair] " .. (held and "HP not rising" or "Not holding") .. ", pressing again")
             prompt:InputHoldEnd()
-            task.wait(0.1)
+            task.wait(0.3) -- give the game time to register the release
             prompt:InputHoldBegin()
             lastGain = os.clock()
         end
@@ -378,6 +388,11 @@ task.spawn(function()
             end
         else
             repairing = findDamaged()
+        end
+
+        if repairing and hqUrgent(repairing) then
+            print("[AutoRepair] HQ is low, switching to HQ")
+            repairing = { name = "Prompt_HQ", prompt = getPrompt("Prompt_HQ") }
         end
 
         if repairing and getChar() then
