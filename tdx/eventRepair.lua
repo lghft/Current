@@ -49,7 +49,7 @@ local REPAIR_SPEED = 16.738
 local STUCK_TIME = 2
 local STALL_TIME = 2 -- seconds without HP going up before pressing again
 local HQ_URGENT = 0.80 -- HQ at or below this interrupts a tower repair
-local BACKOFF_AT = 0.86 -- back away and retry if HP falls to this
+local BACKOFF_AT = 0.90 -- back away and retry if HP falls to this
 local BACKOFF_STUDS = 20
 local targets = { "Prompt_ShieldTower1", "Prompt_ShieldTower2", "Prompt_HQ" }
 local titles = { Prompt_ShieldTower1 = "Tower 1", Prompt_ShieldTower2 = "Tower 2", Prompt_HQ = "HQ" }
